@@ -1,0 +1,841 @@
+<!DOCTYPE html>
+<!--
+  TASBEEH COUNTER
+  ----------------------------------------------------------------
+  Stack: HTML5, Tailwind (browser build), Alpine.js 3 + Persist, Lucide icons.
+  Everything runs on the client. All libraries are in /vendor, so the app works offline.
+
+  Tunable constants (see the <script> below):
+    TAP_VIBRATION_MS   very light vibration on every tap (default 8 ms)
+    DONE_VIBRATION     pattern played when the target is reached
+    SCHEMA             storage version (bump it to reset old saved data)
+    THEMES             add or edit theme names, then add CSS in the <style> block
+
+  Install as an app: open the page in Chrome (Android) and choose "Install app",
+  or in Safari (iOS) choose Share > Add to Home Screen.
+  Serve over HTTPS or localhost so the service worker and Wake Lock work.
+-->
+<html lang="en" data-theme="slate" data-mode="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Tasbeeh Counter</title>
+  <meta name="description" content="A simple, fast and offline tasbeeh counter.">
+  <meta name="theme-color" content="#4b5f6a">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Tasbeeh">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+
+  <script src="vendor/tailwind.js"></script>
+  <script defer src="vendor/alpine-persist.min.js"></script>
+  <script defer src="vendor/alpine.min.js"></script>
+  <script src="vendor/lucide.min.js"></script>
+
+  <style>
+    /* ---------- Theme variables ---------- */
+    :root { --lcd-bg:#8fc29b; --lcd-on:#1b3a2a; --lcd-off:rgba(27,58,42,.13); --accent-fg:#1b2630; }
+    [data-theme=slate]  { --base:#4b5f6a; --accent:#ffe33d; }
+    [data-theme=forest] { --base:#3f6150; --accent:#c8f24f; }
+    [data-theme=ocean]  { --base:#3b5a82; --accent:#7fd6ff; }
+    [data-theme=plum]   { --base:#5f4b70; --accent:#ff9fd2; }
+    [data-mode=dark] {
+      --bg:var(--base);
+      --device:color-mix(in srgb,var(--base) 48%,black);
+      --ring:color-mix(in srgb,var(--base) 55%,white);
+      --btn:color-mix(in srgb,var(--base) 52%,white);
+      --btn-fg:color-mix(in srgb,var(--base) 40%,black);
+      --tap:color-mix(in srgb,var(--base) 45%,white);
+      --text:#f2f7f9; --muted:color-mix(in srgb,var(--base) 35%,white);
+      --sheet:color-mix(in srgb,var(--base) 70%,black);
+      --line:rgba(255,255,255,.14); --chip:rgba(255,255,255,.08);
+      color-scheme: dark;
+    }
+    [data-mode=light] {
+      --bg:color-mix(in srgb,var(--base) 14%,white);
+      --device:color-mix(in srgb,var(--base) 38%,white);
+      --ring:color-mix(in srgb,var(--base) 70%,white);
+      --btn:color-mix(in srgb,var(--base) 60%,white);
+      --btn-fg:color-mix(in srgb,var(--base) 55%,black);
+      --tap:color-mix(in srgb,var(--base) 80%,white);
+      --text:color-mix(in srgb,var(--base) 35%,black); --muted:color-mix(in srgb,var(--base) 70%,#444);
+      --sheet:#ffffff; --line:rgba(0,0,0,.12); --chip:rgba(0,0,0,.05);
+      color-scheme: light;
+    }
+
+    /* ---------- Base ---------- */
+    html, body { height:100%; }
+    body {
+      margin:0; background:var(--bg); color:var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      -webkit-tap-highlight-color: transparent; -webkit-user-select:none; user-select:none;
+      -webkit-touch-callout:none; overscroll-behavior:none; touch-action:manipulation;
+      transition: background-color .3s;
+    }
+    input, textarea { -webkit-user-select:text; user-select:text; }
+    [x-cloak] { display:none !important; }
+    button { font:inherit; cursor:pointer; }
+    :focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
+    .arabic { font-family:"Amiri","Noto Naskh Arabic","Scheherazade New","Geeza Pro","Traditional Arabic",serif; }
+
+    /* Round controls */
+    .rbtn {
+      width:52px; height:52px; border-radius:999px; border:0; display:grid; place-items:center;
+      background:var(--btn); color:var(--btn-fg); transition: transform .12s, background-color .2s;
+    }
+    .rbtn:active { transform:scale(.92); }
+    .rbtn.on { background:var(--accent); color:var(--accent-fg); }
+    .rbtn svg { width:24px; height:24px; }
+    .pill { height:52px; padding:0 28px; border-radius:999px; border:0; font-weight:600; font-size:1.05rem;
+            background:var(--btn); color:var(--btn-fg); }
+    .pill:active { transform:scale(.96); }
+    .rbtn { flex:none; }
+    @media (max-width:360px) {
+      .rbtn { width:46px; height:46px; }
+      .pill { height:46px; padding:0 18px; }
+      nav[aria-label="Quick controls"] { gap:8px !important; }
+    }
+
+    /* Device */
+    .device {
+      --w: min(92vw, 400px, calc((100dvh - 250px) * .84));
+      width:var(--w); height:calc(var(--w) / .84);
+      background:var(--device); border:calc(var(--w) * .035) solid var(--ring);
+      border-radius: 42% 42% 46% 46% / 26% 26% 36% 36%;
+      display:flex; flex-direction:column; align-items:center;
+      padding-top: calc(var(--w) * .12);
+      box-shadow: 0 18px 40px rgba(0,0,0,.25);
+    }
+    .lcd {
+      width:66%; background:var(--lcd-bg); border-radius:calc(var(--w) * .025);
+      padding: calc(var(--w) * .03) calc(var(--w) * .025);
+      box-shadow: inset 0 2px 6px rgba(0,0,0,.25);
+    }
+    .lcd-digits { display:flex; justify-content:space-between; transform:skewX(-7deg); }
+    .lcd-digits svg { width:15.5%; height:auto; display:block; }
+    .lcd-digits .on  { fill:var(--lcd-on); }
+    .lcd-digits .off { fill:var(--lcd-off); }
+    .small-row { width:66%; display:flex; justify-content:space-between; margin-top:calc(var(--w) * .09); }
+    .sbtn {
+      width:calc(var(--w) * .17); height:calc(var(--w) * .17); min-width:44px; min-height:44px;
+      border-radius:999px; border:0; display:grid; place-items:center;
+      background:color-mix(in srgb, var(--ring) 45%, transparent); color:var(--text);
+    }
+    .sbtn svg { width:45%; height:45%; }
+    .sbtn:active { transform:scale(.9); }
+    .tap {
+      width:calc(var(--w) * .42); height:calc(var(--w) * .42); border-radius:999px; border:0;
+      margin-top:calc(var(--w) * .075); background:var(--tap);
+      box-shadow: 0 8px 0 color-mix(in srgb,var(--tap) 60%,black), 0 14px 24px rgba(0,0,0,.3);
+      transition: transform .08s, box-shadow .08s;
+      touch-action: manipulation;
+    }
+    .tap.pressed { transform: translateY(6px) scale(.97);
+      box-shadow: 0 2px 0 color-mix(in srgb,var(--tap) 60%,black), 0 4px 10px rgba(0,0,0,.3); }
+    .complete .lcd { animation: flash .7s ease; }
+    @keyframes flash { 0%,100% { box-shadow: inset 0 2px 6px rgba(0,0,0,.25); } 40% { box-shadow: inset 0 2px 6px rgba(0,0,0,.25), 0 0 0 6px var(--accent), 0 0 30px var(--accent); } }
+
+    /* Progress */
+    .track { height:4px; width:120px; border-radius:99px; background:var(--chip); overflow:hidden; }
+    .fill { height:100%; background:var(--accent); border-radius:99px; transition:width .2s; }
+    [data-mode=light] .fill, [data-mode=light] .bar { background:color-mix(in srgb,var(--accent) 65%,black); }
+
+    /* Sheets */
+    .backdrop { position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:40; }
+    .sheet {
+      position:fixed; left:0; right:0; bottom:0; z-index:41; margin:0 auto; max-width:520px;
+      max-height:88dvh; overflow:auto; background:var(--sheet); color:var(--text);
+      border-radius:24px 24px 0 0; padding:18px 18px calc(18px + env(safe-area-inset-bottom));
+      animation: up .22s ease;
+    }
+    @media (min-width:640px) { .sheet { bottom:auto; top:50%; transform:translateY(-50%); border-radius:24px; animation:fade .2s ease; } }
+    @keyframes up { from { transform:translateY(40px); opacity:0; } to { transform:none; opacity:1; } }
+    @keyframes fade { from { opacity:0; } to { opacity:1; } }
+    .row { display:flex; align-items:center; gap:12px; padding:12px 4px; border-bottom:1px solid var(--line); }
+    .row:last-child { border-bottom:0; }
+    .muted { color:var(--muted); }
+    .switch { width:52px; height:30px; border-radius:99px; border:0; background:var(--chip); position:relative; flex:none;
+      box-shadow: inset 0 0 0 2px var(--line); transition:background-color .2s; }
+    .switch::after { content:""; position:absolute; top:4px; left:4px; width:22px; height:22px; border-radius:99px;
+      background:var(--muted); transition:transform .2s, background-color .2s; }
+    .switch[aria-checked=true] { background:var(--accent); box-shadow:none; }
+    .switch[aria-checked=true]::after { transform:translateX(22px); background:var(--accent-fg); }
+    .btn { border:0; border-radius:14px; padding:12px 16px; font-weight:600; background:var(--chip); color:var(--text);
+      display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:44px; }
+    .btn svg { width:18px; height:18px; }
+    .btn.primary { background:var(--accent); color:var(--accent-fg); }
+    .btn.danger { background:#e5484d; color:#fff; }
+    .icon-btn { width:44px; height:44px; border-radius:12px; border:0; display:grid; place-items:center; background:var(--chip); color:var(--text); }
+    .icon-btn svg { width:20px; height:20px; }
+    .field { width:100%; border-radius:14px; border:2px solid var(--line); background:var(--chip); color:var(--text);
+      padding:12px 14px; font-size:1rem; min-height:46px; }
+    .field:focus { outline:none; border-color:var(--accent); }
+    .swatch { width:56px; height:56px; border-radius:18px; border:3px solid transparent; position:relative; }
+    .swatch[aria-pressed=true] { border-color:var(--text); }
+    .toast {
+      position:fixed; left:50%; bottom:calc(96px + env(safe-area-inset-bottom)); transform:translateX(-50%); z-index:60;
+      background:#10181d; color:#fff; padding:10px 16px; border-radius:99px; font-size:.9rem; max-width:90vw; text-align:center;
+      box-shadow:0 6px 20px rgba(0,0,0,.35);
+    }
+    .pop {
+      position:fixed; right:12px; top:calc(env(safe-area-inset-top) + 72px); width:min(300px, calc(100vw - 24px)); z-index:41;
+      background:var(--sheet); color:var(--text); border-radius:18px; padding:8px; max-height:60dvh; overflow:auto;
+      box-shadow:0 14px 40px rgba(0,0,0,.4); animation:fade .15s ease;
+    }
+    .pop button { width:100%; text-align:left; border:0; background:transparent; color:inherit; border-radius:12px; padding:10px 12px; }
+    .pop button[aria-current=true] { background:var(--chip); }
+    .bar-col { flex:1; display:flex; flex-direction:column; align-items:center; gap:6px; }
+    .bar { width:100%; max-width:30px; background:var(--accent); border-radius:8px 8px 4px 4px; min-height:4px; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation:none !important; transition:none !important; }
+    }
+  </style>
+</head>
+
+<body x-data="tasbeeh" @keydown.window="onKey($event)" @visibilitychange.document="applyWake()">
+
+  <!-- Hidden control used for the iOS haptic fallback -->
+  <label x-ref="haptic" aria-hidden="true" style="position:fixed;left:-200px;top:0;opacity:0;pointer-events:none">
+    <input type="checkbox" switch tabindex="-1">
+  </label>
+
+  <div class="flex flex-col" style="height:100dvh" @pointerdown="onPagePress($event)">
+
+    <!-- ================= Top bar ================= -->
+    <header class="grid items-center gap-2 px-3" style="grid-template-columns:52px 1fr 52px; padding-top:calc(env(safe-area-inset-top) + 12px)">
+      <button class="rbtn" aria-label="Open settings" @click="openSheet('settings')"><span class="contents" x-icon="'menu'"></span></button>
+
+      <div class="text-center min-w-0">
+        <h1 class="font-semibold text-xl leading-tight truncate" x-text="current.name"></h1>
+        <p class="text-sm muted" x-text="'Target: ' + current.target"></p>
+        <div class="track mx-auto mt-1" role="progressbar" aria-label="Progress to target" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="Math.round(pct)">
+          <div class="fill" :style="'width:' + pct + '%'"></div>
+        </div>
+      </div>
+
+      <button class="rbtn on" aria-label="Switch counter" :aria-expanded="quick" @click="quick = !quick"><span class="contents" x-icon="'chevron-down'"></span></button>
+    </header>
+
+    <!-- ================= Main ================= -->
+    <main class="flex-1 min-h-0 flex flex-col items-center justify-center gap-3 px-4">
+      <p x-show="current.arabic" x-cloak class="arabic text-center text-3xl leading-snug" dir="rtl" lang="ar" x-text="current.arabic"></p>
+
+      <div class="device" :class="{ complete: flash }">
+        <div class="lcd" role="img" :aria-label="'Count ' + current.count">
+          <div class="lcd-digits" x-html="lcd"></div>
+        </div>
+        <div class="sr-only" aria-live="polite" x-text="announce"></div>
+
+        <div class="small-row">
+          <button class="sbtn" aria-label="Undo last tap" @click="undo()"><span class="contents" x-icon="'undo-2'"></span></button>
+          <button class="sbtn" aria-label="Reset this counter" @click="askReset(current)"><span class="contents" x-icon="'rotate-ccw'"></span></button>
+        </div>
+
+        <button class="tap" :class="{ pressed }" aria-label="Count"
+                @pointerdown="onPress($event)"
+                @keydown.enter.prevent="!$event.repeat && tap()"
+                @keydown.space.prevent="!$event.repeat && tap()"
+                @keydown.backspace.prevent="undo()"
+                @contextmenu.prevent></button>
+      </div>
+      <p class="text-sm muted">Tap anywhere to count</p>
+    </main>
+
+    <!-- ================= Bottom bar ================= -->
+    <nav class="flex items-center justify-center gap-3 px-3" style="padding:10px 12px calc(14px + env(safe-area-inset-bottom))" aria-label="Quick controls">
+      <button class="rbtn" :class="{ on: settings.sound }" role="switch" :aria-checked="settings.sound" aria-label="Sound" @click="toggleSound()">
+        <span class="contents" x-icon="settings.sound ? 'volume-2' : 'volume-x'"></span>
+      </button>
+      <button class="rbtn" :class="{ on: settings.vibrate }" role="switch" :aria-checked="settings.vibrate" aria-label="Vibration" @click="toggleVibrate()">
+        <span class="contents" x-icon="settings.vibrate ? 'vibrate' : 'vibrate-off'"></span>
+      </button>
+      <button class="pill" @click="openSheet('list')">List</button>
+      <button class="rbtn" aria-label="Choose theme" @click="openSheet('theme')"><span class="contents" x-icon="'palette'"></span></button>
+      <button class="rbtn" role="switch" :aria-checked="settings.dark" aria-label="Dark mode" @click="settings.dark = !settings.dark">
+        <span class="contents" x-icon="settings.dark ? 'moon' : 'sun'"></span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- ================= Quick switch popover ================= -->
+  <div x-show="quick" x-cloak @click.outside="quick = false" class="pop" role="menu" aria-label="Counters">
+    <template x-for="c in counters" :key="c.id">
+      <button role="menuitem" :aria-current="c.id === selectedId" @click="select(c.id); quick = false">
+        <span class="flex justify-between gap-3">
+          <span class="truncate font-medium" x-text="c.name"></span>
+          <span class="muted tabular-nums" x-text="c.count + ' / ' + c.target"></span>
+        </span>
+      </button>
+    </template>
+  </div>
+
+  <!-- ================= Sheets ================= -->
+  <div x-show="sheet" x-cloak>
+    <div class="backdrop" @click="closeSheet()"></div>
+
+    <div class="sheet" x-ref="sheet" role="dialog" aria-modal="true" tabindex="-1" :aria-label="sheetTitle">
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="text-xl font-bold" x-text="sheetTitle"></h2>
+        <button class="icon-btn" aria-label="Close" @click="closeSheet()"><span class="contents" x-icon="'x'"></span></button>
+      </div>
+
+      <!-- Settings -->
+      <section x-show="sheet === 'settings'">
+        <div class="row">
+          <div class="flex-1"><p class="font-medium">Sound</p><p class="text-sm muted">Soft click on every tap</p></div>
+          <button class="switch" role="switch" :aria-checked="settings.sound" aria-label="Sound" @click="toggleSound()"></button>
+        </div>
+        <div class="row">
+          <div class="flex-1"><p class="font-medium">Vibration</p><p class="text-sm muted">Very light tick on every tap</p></div>
+          <button class="switch" role="switch" :aria-checked="settings.vibrate" aria-label="Vibration" @click="toggleVibrate()"></button>
+        </div>
+        <div class="row">
+          <div class="flex-1"><p class="font-medium">Auto-advance</p><p class="text-sm muted">Go to the next counter when the target is reached</p></div>
+          <button class="switch" role="switch" :aria-checked="settings.autoAdvance" aria-label="Auto-advance" @click="settings.autoAdvance = !settings.autoAdvance"></button>
+        </div>
+        <div class="row">
+          <div class="flex-1"><p class="font-medium">Keep screen awake</p><p class="text-sm muted">Stops the screen from locking while you count</p></div>
+          <button class="switch" role="switch" :aria-checked="settings.wake" aria-label="Keep screen awake" @click="toggleWake()"></button>
+        </div>
+        <div class="row">
+          <div class="flex-1"><p class="font-medium">Dark mode</p></div>
+          <button class="switch" role="switch" :aria-checked="settings.dark" aria-label="Dark mode" @click="settings.dark = !settings.dark"></button>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2 mt-4">
+          <button class="btn" @click="openSheet('theme')"><span class="contents" x-icon="'palette'"></span>Theme</button>
+          <button class="btn" @click="openSheet('stats')"><span class="contents" x-icon="'chart-column'"></span>Stats</button>
+          <button class="btn" @click="exportData()"><span class="contents" x-icon="'download'"></span>Export</button>
+          <button class="btn" @click="$refs.file.click()"><span class="contents" x-icon="'upload'"></span>Import</button>
+        </div>
+        <input type="file" x-ref="file" accept="application/json,.json" class="hidden" @change="importFile($event)">
+        <button class="btn danger w-full mt-3" @click="askResetAll()"><span class="contents" x-icon="'trash-2'"></span>Reset all data</button>
+        <p class="text-xs muted text-center mt-4">Tasbeeh Counter v1.0. Your data stays on this device.</p>
+      </section>
+
+      <!-- Theme -->
+      <section x-show="sheet === 'theme'">
+        <p class="muted text-sm mb-3">Accent and background colors</p>
+        <div class="flex gap-3 flex-wrap">
+          <template x-for="t in THEMES" :key="t.id">
+            <button class="swatch" :aria-pressed="settings.theme === t.id" :aria-label="t.label + ' theme'"
+                    :style="'background:linear-gradient(135deg,' + t.base + ' 55%,' + t.accent + ' 55%)'"
+                    @click="settings.theme = t.id"></button>
+          </template>
+        </div>
+        <div class="row mt-4">
+          <div class="flex-1"><p class="font-medium">Dark mode</p></div>
+          <button class="switch" role="switch" :aria-checked="settings.dark" aria-label="Dark mode" @click="settings.dark = !settings.dark"></button>
+        </div>
+      </section>
+
+      <!-- Counters list -->
+      <section x-show="sheet === 'list'">
+        <div class="flex flex-col gap-2">
+          <template x-for="c in counters" :key="c.id">
+            <div class="rounded-2xl p-3" :style="c.id === selectedId ? 'background:var(--chip); box-shadow:inset 0 0 0 2px var(--accent)' : 'background:var(--chip)'">
+              <div class="flex items-center gap-2">
+                <button class="flex-1 min-w-0 text-left border-0 bg-transparent p-0" style="color:inherit" @click="select(c.id); closeSheet()" :aria-label="'Select ' + c.name">
+                  <span class="block font-semibold truncate" x-text="c.name"></span>
+                  <span x-show="c.arabic" class="arabic block text-lg muted truncate" dir="rtl" x-text="c.arabic"></span>
+                  <span class="block text-sm muted tabular-nums" x-text="c.count + ' / ' + c.target + '  (total ' + c.total + ')'"></span>
+                </button>
+                <button class="icon-btn" :aria-label="'Edit ' + c.name" @click="openEdit(c)"><span class="contents" x-icon="'pencil'"></span></button>
+                <button class="icon-btn" :aria-label="'Reset ' + c.name" @click="askReset(c)"><span class="contents" x-icon="'rotate-ccw'"></span></button>
+                <button class="icon-btn" :aria-label="'Delete ' + c.name" :disabled="counters.length < 2" :style="counters.length < 2 ? 'opacity:.4' : ''" @click="askDelete(c)"><span class="contents" x-icon="'trash-2'"></span></button>
+              </div>
+              <div class="track mt-2" style="width:100%"><div class="fill" :style="'width:' + Math.min(100, c.count / c.target * 100) + '%'"></div></div>
+            </div>
+          </template>
+        </div>
+        <button class="btn primary w-full mt-3" @click="openEdit(null)"><span class="contents" x-icon="'plus'"></span>Add counter</button>
+      </section>
+
+      <!-- Add / edit -->
+      <section x-show="sheet === 'edit'">
+        <form @submit.prevent="saveEdit()" class="flex flex-col gap-3">
+          <label class="block"><span class="text-sm muted">Name</span>
+            <input class="field" x-ref="nameInput" x-model="form.name" maxlength="40" placeholder="For example SubhanAllah" required></label>
+          <label class="block"><span class="text-sm muted">Arabic text (optional)</span>
+            <input class="field arabic text-xl" dir="rtl" lang="ar" x-model="form.arabic" maxlength="120"></label>
+          <label class="block"><span class="text-sm muted">Target</span>
+            <input class="field" type="number" inputmode="numeric" min="1" max="999999" x-model.number="form.target" required></label>
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" class="btn" @click="openSheet('list')">Cancel</button>
+            <button type="submit" class="btn primary"><span class="contents" x-icon="'check'"></span>Save</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Stats -->
+      <section x-show="sheet === 'stats'">
+        <div class="grid grid-cols-3 gap-2 text-center">
+          <div class="rounded-2xl p-3" style="background:var(--chip)"><p class="text-2xl font-bold tabular-nums" x-text="todayCount"></p><p class="text-xs muted">Today</p></div>
+          <div class="rounded-2xl p-3" style="background:var(--chip)"><p class="text-2xl font-bold tabular-nums" x-text="streak"></p><p class="text-xs muted">Day streak</p></div>
+          <div class="rounded-2xl p-3" style="background:var(--chip)"><p class="text-2xl font-bold tabular-nums" x-text="stats.lifetime"></p><p class="text-xs muted">All time</p></div>
+        </div>
+        <p class="font-medium mt-5 mb-2">Last 7 days</p>
+        <div class="flex items-end gap-2" style="height:140px">
+          <template x-for="d in week" :key="d.key">
+            <div class="bar-col h-full justify-end">
+              <span class="text-xs muted tabular-nums" x-text="d.n"></span>
+              <div class="bar" :style="'height:' + (d.n / weekMax * 100) + '%'"></div>
+              <span class="text-xs muted" x-text="d.label"></span>
+            </div>
+          </template>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ================= Confirm dialog ================= -->
+  <div x-show="confirmState" x-cloak style="position:fixed;inset:0;z-index:50;display:grid;place-items:center;padding:16px">
+    <div class="backdrop" style="z-index:50" @click="closeConfirm()"></div>
+    <div x-ref="confirmBox" role="alertdialog" aria-modal="true" tabindex="-1" :aria-label="confirmState && confirmState.title"
+         class="relative rounded-3xl p-5 w-full" style="z-index:51;max-width:380px;background:var(--sheet);color:var(--text);animation:fade .15s ease">
+      <h2 class="text-lg font-bold" x-text="confirmState && confirmState.title"></h2>
+      <p class="muted mt-1" x-text="confirmState && confirmState.message"></p>
+      <div class="grid grid-cols-2 gap-2 mt-5">
+        <button class="btn" @click="closeConfirm()">Cancel</button>
+        <button class="btn danger" @click="runConfirm()" x-text="confirmState && confirmState.label"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" x-show="toast" x-cloak x-transition.opacity role="status" x-text="toast"></div>
+
+  <script>
+    /* =====================================================================
+       Constants (tune these)
+       ===================================================================== */
+    const TAP_VIBRATION_MS = 8;          // very light tick on every tap
+    const DONE_VIBRATION   = [20, 40, 20]; // pattern when the target is reached
+    const SCHEMA = 1;                    // bump to discard old saved data
+    const THEMES = [
+      { id: 'slate',  label: 'Slate',  base: '#4b5f6a', accent: '#ffe33d' },
+      { id: 'forest', label: 'Forest', base: '#3f6150', accent: '#c8f24f' },
+      { id: 'ocean',  label: 'Ocean',  base: '#3b5a82', accent: '#7fd6ff' },
+      { id: 'plum',   label: 'Plum',   base: '#5f4b70', accent: '#ff9fd2' },
+    ];
+
+    /* =====================================================================
+       Helpers
+       ===================================================================== */
+    const uid = () => 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const dayKey = (d = new Date()) =>
+      d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    const clampInt = (v, min, max, fallback) => {
+      v = Math.floor(Number(v));
+      return Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+    };
+    const mk = (name, arabic, target) => ({ id: uid(), name, arabic, target, count: 0, total: 0, createdAt: Date.now() });
+    const defaultCounters = () => [
+      mk('Random', '', 99),
+      mk('SubhanAllah', 'سُبْحَانَ ٱللَّٰهِ', 33),
+      mk('Alhamdulillah', 'ٱلْحَمْدُ لِلَّٰهِ', 33),
+      mk('Allahu Akbar', 'ٱللَّٰهُ أَكْبَرُ', 34),
+      mk('Astaghfirullah', 'أَسْتَغْفِرُ ٱللَّٰهَ', 100),
+      mk('Durood Shareef', 'ٱللَّٰهُمَّ صَلِّ عَلَىٰ مُحَمَّدٍ', 100),
+    ];
+    const defaultSettings = () => ({ sound: true, vibrate: true, autoAdvance: false, wake: false, theme: 'slate', dark: true });
+    const defaultStats = () => ({ lifetime: 0, days: {} });
+
+    // Storage that never throws (private mode, corrupt values)
+    const memStore = {};
+    const safeStorage = {
+      getItem(k) {
+        try {
+          const v = localStorage.getItem(k);
+          if (v != null) JSON.parse(v);
+          return v;
+        } catch (e) { return k in memStore ? memStore[k] : null; }
+      },
+      setItem(k, v) { try { localStorage.setItem(k, v); } catch (e) { memStore[k] = v; } },
+      removeItem(k) { try { localStorage.removeItem(k); } catch (e) { delete memStore[k]; } },
+    };
+    // Discard data saved with an older schema
+    (function checkSchema() {
+      try {
+        const v = localStorage.getItem('tz_v');
+        if (v !== String(SCHEMA)) {
+          if (v !== null) ['tz_counters', 'tz_selected', 'tz_settings', 'tz_stats'].forEach(k => localStorage.removeItem(k));
+          localStorage.setItem('tz_v', String(SCHEMA));
+        }
+      } catch (e) { /* storage unavailable, memory fallback is used */ }
+    })();
+
+    // Lucide icons: build inline SVG from the Lucide icon data
+    function iconSvg(name) {
+      const key = String(name).split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join('');
+      const node = window.lucide && window.lucide.icons && window.lucide.icons[key];
+      if (!node) return '';
+      const inner = node.map(([tag, attrs]) =>
+        '<' + tag + ' ' + Object.entries(attrs).map(([k, v]) => k + '="' + v + '"').join(' ') + '/>').join('');
+      return '<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + inner + '</svg>';
+    }
+
+    // 7-segment digits drawn as SVG (the faint "ghost" 8 sits behind each digit)
+    const SEG_POINTS = {
+      a: '8,2 32,2 28,7 12,7',
+      b: '35,5 35,32 32.5,34.5 30,32 30,10',
+      c: '32.5,35.5 35,38 35,65 30,60 30,38',
+      d: '12,63 28,63 32,68 8,68',
+      e: '7.5,35.5 5,38 5,65 10,60 10,38',
+      f: '5,5 5,32 7.5,34.5 10,32 10,10',
+      g: '11,35 14,32.5 26,32.5 29,35 26,37.5 14,37.5',
+    };
+    const SEG_MAP = { 0: 'abcdef', 1: 'bc', 2: 'abdeg', 3: 'abcdg', 4: 'bcfg', 5: 'acdfg', 6: 'acdefg', 7: 'abc', 8: 'abcdefg', 9: 'abcdfg' };
+    function digitSvg(d) {
+      const on = d === null ? '' : SEG_MAP[d]; // null = blank (leading zero, only the ghost shows)
+      let s = '<svg viewBox="0 0 40 70" aria-hidden="true">';
+      for (const k of 'abcdefg') s += '<polygon class="' + (on.includes(k) ? 'on' : 'off') + '" points="' + SEG_POINTS[k] + '"/>';
+      return s + '</svg>';
+    }
+
+    /* =====================================================================
+       Alpine app
+       ===================================================================== */
+    document.addEventListener('alpine:init', () => {
+      Alpine.directive('icon', (el, { expression }, { evaluateLater, effect }) => {
+        const get = evaluateLater(expression);
+        effect(() => get(name => { el.innerHTML = iconSvg(name); }));
+      });
+
+      Alpine.data('tasbeeh', () => ({
+        THEMES,
+        // ----- persisted state -----
+        counters: Alpine.$persist(defaultCounters()).using(safeStorage).as('tz_counters'),
+        selectedId: Alpine.$persist('').using(safeStorage).as('tz_selected'),
+        settings: Alpine.$persist(defaultSettings()).using(safeStorage).as('tz_settings'),
+        stats: Alpine.$persist(defaultStats()).using(safeStorage).as('tz_stats'),
+
+        // ----- UI state -----
+        sheet: null, quick: false, confirmState: null, toast: '', toastTimer: null,
+        pressed: false, flash: false, announce: '', announceAt: 0,
+        form: { id: null, name: '', arabic: '', target: 33 },
+        lastFocus: null, audio: null, wakeLock: null,
+        canVibrate: typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function',
+        isIOS: /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1),
+
+        init() {
+          // Repair data that may be missing or damaged
+          this.settings = Object.assign(defaultSettings(), this.settings || {});
+          if (!this.stats || typeof this.stats !== 'object') this.stats = defaultStats();
+          if (!this.stats.days) this.stats.days = {};
+          if (!Array.isArray(this.counters) || !this.counters.length) this.counters = defaultCounters();
+          if (!this.counters.some(c => c.id === this.selectedId)) this.selectedId = this.counters[0].id;
+
+          this.applyTheme();
+          this.$watch('settings.theme', () => this.applyTheme());
+          this.$watch('settings.dark', () => this.applyTheme());
+          if (this.settings.wake) this.applyWake();
+
+          if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+            navigator.serviceWorker.register('sw.js').catch(() => {});
+          }
+        },
+
+        // ----- derived -----
+        get current() { return this.counters.find(c => c.id === this.selectedId) || this.counters[0]; },
+        get pct() { return Math.min(100, (this.current.count / this.current.target) * 100); },
+        get lcd() {
+          // Leading zeros stay faint, like a real LCD tally counter
+          const s = String(this.current.count % 1000000);
+          const pad = 6 - s.length;
+          return Array.from({ length: 6 }, (_, i) => digitSvg(i < pad ? null : Number(s[i - pad]))).join('');
+        },
+        get sheetTitle() {
+          return { settings: 'Settings', theme: 'Theme', list: 'Counters', stats: 'Stats',
+                   edit: this.form.id ? 'Edit counter' : 'New counter' }[this.sheet] || '';
+        },
+        get todayCount() { return this.stats.days[dayKey()] || 0; },
+        get streak() {
+          let n = 0; const d = new Date();
+          if (!(this.stats.days[dayKey(d)] > 0)) d.setDate(d.getDate() - 1);
+          while (this.stats.days[dayKey(d)] > 0) { n++; d.setDate(d.getDate() - 1); }
+          return n;
+        },
+        get week() {
+          const out = [];
+          for (let i = 6; i >= 0; i--) {
+            const d = new Date(); d.setDate(d.getDate() - i);
+            out.push({ key: dayKey(d), n: this.stats.days[dayKey(d)] || 0, label: d.toLocaleDateString(undefined, { weekday: 'short' }) });
+          }
+          return out;
+        },
+        get weekMax() { return Math.max(1, ...this.week.map(d => d.n)); },
+
+        // ----- counting -----
+        onPress(e) {
+          if (e.pointerType === 'mouse' && e.button !== 0) return;
+          e.preventDefault();
+          this.tap();
+          this.pressed = true;
+          clearTimeout(this._pt);
+          this._pt = setTimeout(() => { this.pressed = false; }, 110);
+        },
+        // Tapping anywhere on the page counts, except on controls and while a sheet or dialog is open
+        onPagePress(e) {
+          if (this.sheet || this.confirmState || this.quick) return;
+          if (e.target.closest('button, input, a, label, select, textarea, [role=dialog], [role=alertdialog], .pop, .toast')) return;
+          this.onPress(e);
+        },
+        tap() {
+          const c = this.current;
+          c.count++; c.total++;
+          this.stats.lifetime++;
+          const k = dayKey();
+          this.stats.days[k] = (this.stats.days[k] || 0) + 1;
+          if (c.count === c.target) {
+            this.done(c);
+          } else {
+            this.buzz(TAP_VIBRATION_MS);
+            this.click();
+          }
+          this.say(c.count);
+        },
+        undo() {
+          const c = this.current;
+          if (c.count <= 0) return;
+          c.count--; c.total = Math.max(0, c.total - 1);
+          this.stats.lifetime = Math.max(0, this.stats.lifetime - 1);
+          const k = dayKey();
+          if (this.stats.days[k] > 0) this.stats.days[k]--;
+          this.buzz(TAP_VIBRATION_MS);
+          this.say(c.count);
+        },
+        done(c) {
+          this.buzz(DONE_VIBRATION);
+          this.chime();
+          this.flash = true;
+          setTimeout(() => { this.flash = false; }, 750);
+          this.say('Target reached: ' + c.count, true);
+          if (this.settings.autoAdvance && this.counters.length > 1) {
+            setTimeout(() => {
+              const i = this.counters.findIndex(x => x.id === c.id);
+              const next = this.counters[(i + 1) % this.counters.length];
+              if (next.count >= next.target) next.count = 0;
+              this.selectedId = next.id;
+              this.showToast('Next: ' + next.name);
+            }, 800);
+          }
+        },
+        say(text, force) { // throttle screen reader announcements
+          const now = Date.now();
+          if (force || now - this.announceAt > 1500) { this.announce = String(text); this.announceAt = now; }
+        },
+        select(id) { this.selectedId = id; },
+
+        // ----- feedback -----
+        buzz(pattern) {
+          if (!this.settings.vibrate) return;
+          try {
+            if (this.canVibrate) navigator.vibrate(pattern);
+            else if (this.isIOS) this.iosHaptic(Array.isArray(pattern) ? 2 : 1);
+          } catch (e) { /* never break counting */ }
+        },
+        // iOS fallback: Safari 17.4+ gives a haptic tick when a switch checkbox toggles
+        iosHaptic(times) {
+          try {
+            const label = this.$refs.haptic;
+            label.click();
+            if (times > 1) setTimeout(() => label.click(), 70);
+          } catch (e) { /* ignore */ }
+        },
+        ctx() {
+          try {
+            if (!this.audio) this.audio = new (window.AudioContext || window.webkitAudioContext)();
+            if (this.audio.state === 'suspended') this.audio.resume();
+            return this.audio;
+          } catch (e) { return null; }
+        },
+        beep(freq, start, dur, vol, type) {
+          const a = this.ctx(); if (!a) return;
+          const t = a.currentTime + start;
+          const o = a.createOscillator(), g = a.createGain();
+          o.type = type || 'sine'; o.frequency.value = freq;
+          g.gain.setValueAtTime(0.0001, t);
+          g.gain.exponentialRampToValueAtTime(vol, t + 0.004);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+          o.connect(g); g.connect(a.destination);
+          o.start(t); o.stop(t + dur + 0.02);
+        },
+        click() { if (this.settings.sound) this.beep(1000, 0, 0.045, 0.12, 'triangle'); },
+        chime() {
+          if (!this.settings.sound) return;
+          this.beep(660, 0, 0.18, 0.2); this.beep(880, 0.14, 0.28, 0.2);
+        },
+        toggleSound() {
+          this.settings.sound = !this.settings.sound;
+          if (this.settings.sound) this.click();
+        },
+        toggleVibrate() {
+          if (this.settings.vibrate) { this.settings.vibrate = false; return; }
+          if (!this.canVibrate && !this.isIOS) {
+            this.showToast('Vibration is not supported on this device');
+            return;
+          }
+          this.settings.vibrate = true;
+          this.buzz(Math.max(TAP_VIBRATION_MS, 15)); // test pulse
+          if (!this.canVibrate) this.showToast('iOS haptic mode (needs iOS 17.4 or newer)');
+        },
+        async toggleWake() {
+          if (!('wakeLock' in navigator)) { this.showToast('Keep awake is not supported here'); return; }
+          this.settings.wake = !this.settings.wake;
+          await this.applyWake();
+        },
+        async applyWake() {
+          try {
+            if (this.settings.wake && 'wakeLock' in navigator && document.visibilityState === 'visible') {
+              if (!this.wakeLock) {
+                this.wakeLock = await navigator.wakeLock.request('screen');
+                this.wakeLock.addEventListener('release', () => { this.wakeLock = null; });
+              }
+            } else if (this.wakeLock) {
+              await this.wakeLock.release(); this.wakeLock = null;
+            }
+          } catch (e) { this.wakeLock = null; }
+        },
+        showToast(msg) {
+          this.toast = msg; clearTimeout(this.toastTimer);
+          this.toastTimer = setTimeout(() => { this.toast = ''; }, 2400);
+        },
+
+        // ----- theme -----
+        applyTheme() {
+          const root = document.documentElement;
+          root.dataset.theme = this.settings.theme;
+          root.dataset.mode = this.settings.dark ? 'dark' : 'light';
+          const t = THEMES.find(x => x.id === this.settings.theme) || THEMES[0];
+          const meta = document.querySelector('meta[name=theme-color]');
+          if (meta) meta.content = this.settings.dark ? t.base : '#ffffff';
+        },
+
+        // ----- sheets and dialogs -----
+        openSheet(name) {
+          if (!this.sheet && !this.confirmState) this.lastFocus = document.activeElement;
+          this.quick = false; this.sheet = name;
+          this.$nextTick(() => { const el = this.$refs.sheet; if (el) { el.scrollTop = 0; el.focus({ preventScroll: true }); } });
+        },
+        closeSheet() {
+          this.sheet = null;
+          const f = this.lastFocus; this.lastFocus = null;
+          if (f && f.focus) f.focus({ preventScroll: true });
+        },
+        ask(title, message, label, fn) {
+          if (!this.sheet && !this.confirmState) this.lastFocus = document.activeElement;
+          this.confirmState = { title, message, label, fn };
+          this.$nextTick(() => this.$refs.confirmBox && this.$refs.confirmBox.focus({ preventScroll: true }));
+        },
+        closeConfirm() { this.confirmState = null; if (!this.sheet && this.lastFocus) { this.lastFocus.focus({ preventScroll: true }); this.lastFocus = null; } },
+        runConfirm() { const fn = this.confirmState && this.confirmState.fn; this.confirmState = null; if (fn) fn(); },
+        askReset(c) {
+          this.ask('Reset counter?', '"' + c.name + '" will go back to 0.', 'Reset', () => { c.count = 0; this.showToast('Counter reset'); });
+        },
+        askDelete(c) {
+          if (this.counters.length < 2) return;
+          this.ask('Delete counter?', '"' + c.name + '" will be removed.', 'Delete', () => {
+            this.counters = this.counters.filter(x => x.id !== c.id);
+            if (!this.counters.some(x => x.id === this.selectedId)) this.selectedId = this.counters[0].id;
+          });
+        },
+        askResetAll() {
+          this.ask('Reset all data?', 'All counters and stats will be erased. Settings are kept.', 'Erase', () => {
+            this.counters = defaultCounters(); this.stats = defaultStats();
+            this.selectedId = this.counters[0].id; this.closeSheet(); this.showToast('All data reset');
+          });
+        },
+
+        // ----- add / edit -----
+        openEdit(c) {
+          this.form = c ? { id: c.id, name: c.name, arabic: c.arabic || '', target: c.target }
+                        : { id: null, name: '', arabic: '', target: 33 };
+          this.openSheet('edit');
+          this.$nextTick(() => this.$refs.nameInput && this.$refs.nameInput.focus({ preventScroll: true }));
+        },
+        saveEdit() {
+          const name = (this.form.name || '').trim() || 'Counter';
+          const arabic = (this.form.arabic || '').trim();
+          const target = clampInt(this.form.target, 1, 999999, 33);
+          if (this.form.id) {
+            const c = this.counters.find(x => x.id === this.form.id);
+            if (c) { c.name = name; c.arabic = arabic; c.target = target; }
+          } else {
+            const c = mk(name, arabic, target);
+            this.counters.push(c); this.selectedId = c.id;
+          }
+          this.openSheet('list');
+        },
+
+        // ----- export / import -----
+        exportData() {
+          const data = { v: SCHEMA, exportedAt: new Date().toISOString(), counters: this.counters,
+                         selectedId: this.selectedId, settings: this.settings, stats: this.stats };
+          const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+          const a = document.createElement('a');
+          a.href = url; a.download = 'tasbeeh-backup-' + dayKey() + '.json';
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          this.showToast('Backup downloaded');
+        },
+        importFile(e) {
+          const file = e.target.files && e.target.files[0];
+          e.target.value = '';
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            try {
+              const d = JSON.parse(reader.result);
+              if (!d || d.v !== SCHEMA || !Array.isArray(d.counters) || !d.counters.length) throw new Error('bad');
+              const counters = d.counters.slice(0, 200).map(c => ({
+                id: String(c.id || uid()), name: String(c.name || 'Counter').slice(0, 40), arabic: String(c.arabic || '').slice(0, 120),
+                target: clampInt(c.target, 1, 999999, 33), count: clampInt(c.count, 0, 999999999, 0),
+                total: clampInt(c.total, 0, 999999999999, 0), createdAt: Number(c.createdAt) || Date.now(),
+              }));
+              const days = {};
+              Object.entries((d.stats && d.stats.days) || {}).forEach(([k, v]) => { if (/^\d{4}-\d{2}-\d{2}$/.test(k)) days[k] = clampInt(v, 0, 1e9, 0); });
+              const stats = { lifetime: clampInt(d.stats && d.stats.lifetime, 0, 1e12, 0), days };
+              const settings = Object.assign(defaultSettings(), d.settings || {});
+              this.ask('Import backup?', 'This replaces your current counters and stats.', 'Import', () => {
+                this.counters = counters; this.stats = stats; this.settings = settings;
+                this.selectedId = counters.some(c => c.id === d.selectedId) ? d.selectedId : counters[0].id;
+                this.showToast('Backup imported');
+              });
+            } catch (err) { this.showToast('That file is not a valid backup'); }
+          };
+          reader.onerror = () => this.showToast('Could not read the file');
+          reader.readAsText(file);
+        },
+
+        // ----- keyboard -----
+        onKey(e) {
+          if (e.key === 'Escape') {
+            if (this.confirmState) this.closeConfirm();
+            else if (this.sheet) this.closeSheet();
+            else if (this.quick) this.quick = false;
+            return;
+          }
+          if (e.key === 'Tab' && (this.sheet || this.confirmState)) {
+            const box = this.confirmState ? this.$refs.confirmBox : this.$refs.sheet;
+            const items = [...box.querySelectorAll('button, input, [tabindex]:not([tabindex="-1"])')]
+              .filter(el => !el.disabled && el.offsetParent !== null);
+            if (!items.length) return;
+            const first = items[0], last = items[items.length - 1];
+            if (e.shiftKey && (document.activeElement === first || document.activeElement === box)) { e.preventDefault(); last.focus(); }
+            else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+            return;
+          }
+          if (this.sheet || this.confirmState || this.quick) return;
+          if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(e.target.tagName)) return;
+          if (e.code === 'Space' || e.key === 'Enter') { e.preventDefault(); if (!e.repeat) this.tap(); }
+          else if (e.key === 'Backspace') { e.preventDefault(); this.undo(); }
+        },
+      }));
+    });
+  </script>
+</body>
+</html>

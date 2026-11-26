@@ -241,7 +241,7 @@
                 @keydown.backspace.prevent="undo()"
                 @contextmenu.prevent></button>
       </div>
-      <p class="text-sm muted">Tap anywhere to count</p>
+      <p class="text-sm muted" x-text="settings.fullScreenTap === false ? 'Tap the button to count' : 'Tap anywhere to count'"></p>
     </main>
 
     <!-- ================= Bottom bar ================= -->
@@ -299,6 +299,10 @@
         <div class="row">
           <div class="flex-1"><p class="font-medium">Keep screen awake</p><p class="text-sm muted">Stops the screen from locking while you count</p></div>
           <button class="switch" role="switch" :aria-checked="settings.wake" aria-label="Keep screen awake" @click="toggleWake()"></button>
+        </div>
+        <div class="row">
+          <div class="flex-1"><p class="font-medium">Full-screen tap</p><p class="text-sm muted">Tap anywhere on the screen to count, not just the button</p></div>
+          <button class="switch" role="switch" :aria-checked="settings.fullScreenTap !== false" aria-label="Full-screen tap" @click="settings.fullScreenTap = settings.fullScreenTap === false"></button>
         </div>
         <div class="row">
           <div class="flex-1"><p class="font-medium">Dark mode</p></div>
@@ -441,7 +445,7 @@
       mk('Astaghfirullah', 'أَسْتَغْفِرُ ٱللَّٰهَ', 100),
       mk('Durood Shareef', 'ٱللَّٰهُمَّ صَلِّ عَلَىٰ مُحَمَّدٍ', 100),
     ];
-    const defaultSettings = () => ({ sound: true, vibrate: true, autoAdvance: false, wake: false, theme: 'slate', dark: true });
+    const defaultSettings = () => ({ sound: true, vibrate: true, autoAdvance: false, wake: false, theme: 'slate', dark: true, fullScreenTap: true });
     const defaultStats = () => ({ lifetime: 0, days: {} });
 
     // Storage that never throws (private mode, corrupt values)
@@ -580,6 +584,7 @@
         },
         // Tapping anywhere on the page counts, except on controls and while a sheet or dialog is open
         onPagePress(e) {
+          if (this.settings.fullScreenTap === false) return;
           if (this.sheet || this.confirmState || this.quick) return;
           if (e.target.closest('button, input, a, label, select, textarea, [role=dialog], [role=alertdialog], .pop, .toast')) return;
           this.onPress(e);

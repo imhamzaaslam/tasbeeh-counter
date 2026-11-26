@@ -524,6 +524,12 @@
         lastFocus: null, audio: null, wakeLock: null,
         canVibrate: typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function',
         isIOS: /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1),
+        get iosHapticSupported() {
+          const m = navigator.userAgent.match(/OS (\d+)_(\d+)/);
+          if (!m) return true; // unknown iOS version: assume supported, don't scare the user
+          const major = +m[1], minor = +m[2];
+          return major > 17 || (major === 17 && minor >= 4);
+        },
 
         init() {
           // Repair data that may be missing or damaged
@@ -686,7 +692,7 @@
           }
           this.settings.vibrate = true;
           this.buzz(Math.max(TAP_VIBRATION_MS, 15)); // test pulse
-          if (!this.canVibrate) this.showToast('iOS haptic mode (needs iOS 17.4 or newer)');
+          if (!this.canVibrate && !this.iosHapticSupported) this.showToast('Haptics need iOS 17.4 or newer to work on this device');
         },
         async toggleWake() {
           if (!('wakeLock' in navigator)) { this.showToast('Keep awake is not supported here'); return; }
